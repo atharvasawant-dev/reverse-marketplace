@@ -2,9 +2,40 @@ export type UserRole = 'buyer' | 'vendor';
 
 export type BountyStatus = 'ACTIVE' | 'LOCKED' | 'EXPIRED';
 
-export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'DISMISSED';
+export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'DISMISSED' | 'RELEASED';
 
 export type SortMode = 'best_value' | 'lowest_price' | 'newest';
+
+export type HandshakeStatus = 'AWAITING_BUYER' | 'CONFIRMED' | 'AUTO_CANCELLED' | 'NO_SHOW';
+
+export type TokenStatus = 'HELD' | 'FORFEITED' | 'REFUNDED';
+
+export interface BuyerTrust {
+  label: string;
+  verified: boolean;
+  completedDeals: number;
+  totalDeals: number;
+  noShowStrikes: number;
+  blocked: boolean;
+  tier: 'verified' | 'new' | 'warning' | 'blocked';
+}
+
+export interface BuyerStatus {
+  id: string;
+  otpVerified: boolean;
+  blocked: boolean;
+  noShowStrikes: number;
+  maxStrikes: number;
+  trust: BuyerTrust;
+}
+
+export interface SanityResult {
+  ok: boolean;
+  code: string;
+  reason: string | null;
+  suggestion: string | null;
+  suggestedMinBudget: number | null;
+}
 
 export interface MarketPressure {
   offerCount: number;
@@ -43,6 +74,20 @@ export interface VendorOwnOffer {
   vendorHandle: string;
 }
 
+export interface TokenInfo {
+  amount: number;
+  status: TokenStatus;
+  method: string;
+  paidAt: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: 'buyer' | 'vendor' | 'system';
+  text: string;
+  createdAt: number;
+}
+
 export interface DealPass {
   bookingCode: string;
   bountyId: string;
@@ -52,6 +97,7 @@ export interface DealPass {
   deadline: string;
   maxBudget: number;
   lockedPrice: number;
+  balanceDue: number;
   savings: number;
   offerId: string;
   vendorId: string;
@@ -62,13 +108,22 @@ export interface DealPass {
   completedDeals: number;
   perks: string[];
   pitch: string;
-  vendorPhone: string;
-  vendorEmail: string;
+  vendorPhone?: string;
+  vendorEmail?: string;
   lockedAt: number;
+  token: TokenInfo;
+  handshakeExpiresAt: number;
+  handshakeConfirmed: boolean;
+  handshakeStatus: HandshakeStatus;
+  noShowReportedAt: number | null;
+  cancelledAt: number | null;
+  messages: ChatMessage[];
 }
 
 export interface BountyTicket {
   id: string;
+  buyerId?: string;
+  buyerTrust: BuyerTrust;
   prompt: string;
   title: string;
   category: string;
@@ -104,6 +159,10 @@ export interface ServerMessage {
     | 'OFFER_DISMISSED'
     | 'BOUNTY_LOCKED'
     | 'BOUNTY_EXPIRED'
+    | 'CHAT_MESSAGE'
+    | 'NO_SHOW_REPORTED'
+    | 'DEAL_CANCELLED'
+    | 'BUYER_STATUS'
     | 'META'
     | 'PONG';
   reason?: string;
@@ -113,7 +172,11 @@ export interface ServerMessage {
   connectedClients?: number;
   bounties?: BountyTicket[];
   bounty?: BountyTicket;
+  buyerStatus?: BuyerStatus | null;
   offerId?: string;
   acceptedOfferId?: string;
   simulated?: boolean;
+  confirmedNow?: boolean;
+  buyerBlocked?: boolean;
+  strikes?: number;
 }

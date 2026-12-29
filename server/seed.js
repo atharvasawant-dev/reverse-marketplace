@@ -310,6 +310,47 @@ export const VENDOR_DIRECTORY = {
   ],
 };
 
+export function createSeedBuyers() {
+  return [
+    {
+      id: 'seed-buyer-1',
+      otpVerified: true,
+      completedDeals: 4,
+      totalDeals: 4,
+      noShowStrikes: 0,
+      blocked: false,
+      phoneMasked: '+91 ••••• •4821',
+    },
+    {
+      id: 'seed-buyer-2',
+      otpVerified: true,
+      completedDeals: 6,
+      totalDeals: 6,
+      noShowStrikes: 0,
+      blocked: false,
+      phoneMasked: '+91 ••••• •9104',
+    },
+    {
+      id: 'seed-buyer-3',
+      otpVerified: true,
+      completedDeals: 3,
+      totalDeals: 3,
+      noShowStrikes: 0,
+      blocked: false,
+      phoneMasked: '+91 ••••• •2275',
+    },
+    {
+      id: 'seed-buyer-4',
+      otpVerified: true,
+      completedDeals: 0,
+      totalDeals: 0,
+      noShowStrikes: 0,
+      blocked: false,
+      phoneMasked: '+91 ••••• •6639',
+    },
+  ];
+}
+
 export function createSeedBounties(now = Date.now()) {
   const cakeId = 'BNT-401';
   const stayId = 'BNT-402';
@@ -324,6 +365,7 @@ export function createSeedBounties(now = Date.now()) {
   return [
     {
       id: cakeId,
+      buyerId: 'seed-buyer-1',
       prompt: 'Need an eggless birthday cake + dessert table for 15 people in Borivali under ₹3,500 by Saturday evening',
       title: 'Eggless Birthday Cake + Dessert Table',
       category: 'Bakery & Catering',
@@ -374,6 +416,7 @@ export function createSeedBounties(now = Date.now()) {
     },
     {
       id: stayId,
+      buyerId: 'seed-buyer-2',
       prompt: 'Looking for a boutique weekend homestay for 4 with pool access in Alibaug under ₹14,000 for Fri–Sun',
       title: 'Boutique Weekend Homestay for 4',
       category: 'Boutique Stay',
@@ -441,6 +484,7 @@ export function createSeedBounties(now = Date.now()) {
     },
     {
       id: mvpId,
+      buyerId: 'seed-buyer-3',
       prompt: 'Need a 1-week freelance MVP sprint in React with auth and responsive UI remote under ₹45,000 within 7 days',
       title: '1-Week Freelance MVP Sprint',
       category: 'Tech & Design',
@@ -474,6 +518,7 @@ export function createSeedBounties(now = Date.now()) {
     },
     {
       id: photoId,
+      buyerId: 'seed-buyer-4',
       prompt: 'Candid sunset couple shoot at Bandra Bandstand with edited reels under ₹8,500 by Sunday 5pm',
       title: 'Candid Sunset Couple Shoot',
       category: 'Photography',

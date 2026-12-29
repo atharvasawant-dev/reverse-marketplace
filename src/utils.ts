@@ -203,3 +203,23 @@ export function getOrCreateVendorIdentity(): {
   }
   return identity;
 }
+
+export const TOKEN_AMOUNT_INR = 49;
+export const HANDSHAKE_TOTAL_MS = 10 * 60 * 1000;
+
+export function getOrCreateBuyerId(): string {
+  try {
+    const existing = localStorage.getItem('flipbid_buyer_id');
+    if (existing && existing.trim()) return existing.trim();
+  } catch {
+    // Ignore storage issues
+  }
+  const suffix = Math.random().toString(36).slice(2, 7).toUpperCase();
+  const id = `buyer-${Date.now().toString(36)}-${suffix}`;
+  try {
+    localStorage.setItem('flipbid_buyer_id', id);
+  } catch {
+    // Ignore storage issues
+  }
+  return id;
+}

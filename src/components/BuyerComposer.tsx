@@ -1,19 +1,25 @@
 import { useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Calendar,
   IndianRupee,
   MapPin,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Tag,
   X,
 } from 'lucide-react';
-import type { BountyTicket, ParsedDraft } from '../types';
+import type { BountyTicket, BuyerStatus, ParsedDraft, SanityResult } from '../types';
 import { QUICK_PROMPTS, formatINR, safeFetchJson } from '../utils';
+import { OtpModal } from './OtpModal';
 
 interface BuyerComposerProps {
+  buyerId: string;
+  buyerStatus: BuyerStatus | null;
+  onBuyerStatusUpdated: (status: BuyerStatus) => void;
   onLaunched: (bounty: BountyTicket) => void;
   onCancel?: () => void;
 }
@@ -28,13 +34,23 @@ const CATEGORIES = [
   'Custom Service',
 ];
 
-export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
+export function BuyerComposer({
+  buyerId,
+  buyerStatus,
+  onBuyerStatusUpdated,
+  onLaunched,
+  onCancel,
+}: BuyerComposerProps) {
   const [prompt, setPrompt] = useState('');
   const [draft, setDraft] = useState<ParsedDraft | null>(null);
+  const [sanity, setSanity] = useState<SanityResult | null>(null);
   const [newTag, setNewTag] = useState('');
   const [isParsing, setIsParsing] = useState(false);
   const [isLaunching, setIsLaunching] = useState(false);
+  const [showOtpModal, setShowOtpModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isBlocked = Boolean(buyerStatus?.blocked);
 
   async function runParse(text: string) {
     const cleaned = text.trim();
@@ -43,21 +59,78 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
       return;
     }
     setError(null);
+    setSanity(null);
     setIsParsing(true);
     try {
-      const result = await safeFetchJson<{ parsed?: ParsedDraft }>('/api/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: cleaned }),
-      });
+      const result = await safeFetchJson<{ parsed?: ParsedDraft; sanity?: SanityResult }>(
+        '/api/parse',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: cleaned }),
+        }
+      );
       if (!result.ok || !result.data.parsed) {
         throw new Error(result.error || 'Could not parse your request.');
       }
       setDraft(result.data.parsed);
+      setSanity(result.data.sanity || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach parser server.');
     } finally {
       setIsParsing(false);
+    }
+  }
+
+  async function launchDraft(activeDraft: ParsedDraft, verifiedOverride = false) {
+    setError(null);
+    setIsLaunching(true);
+    try {
+      // Run live AI Sanity Check against the possibly edited draft before OTP or launch
+      const checkRes = await safeFetchJson<{ sanity?: SanityResult }>('/api/sanity-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(activeDraft),
+      });
+      if (checkRes.ok && checkRes.data.sanity && !checkRes.data.sanity.ok) {
+        setSanity(checkRes.data.sanity);
+        return;
+      }
+      setSanity(checkRes.data.sanity || null);
+
+      // Gate first-time buyers behind simulated 1-step Phone OTP
+      if (!verifiedOverride && !buyerStatus?.otpVerified) {
+        setShowOtpModal(true);
+        return;
+      }
+
+      const result = await safeFetchJson<{
+        bounty?: BountyTicket;
+        code?: string;
+        sanity?: SanityResult;
+      }>('/api/bounties', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...activeDraft, buyerId }),
+      });
+
+      if (!result.ok || !result.data.bounty) {
+        if (result.data.code === 'OTP_REQUIRED') {
+          setShowOtpModal(true);
+          return;
+        }
+        if (result.data.sanity && !result.data.sanity.ok) {
+          setSanity(result.data.sanity);
+          return;
+        }
+        throw new Error(result.error || 'Failed to launch bounty ticket.');
+      }
+
+      onLaunched(result.data.bounty);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to launch bounty ticket.');
+    } finally {
+      setIsLaunching(false);
     }
   }
 
@@ -87,26 +160,25 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
     });
   }
 
-  async function handleLaunch(e: FormEvent) {
+  function handleLaunchSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!draft || isBlocked) return;
+    void launchDraft(draft);
+  }
+
+  function applySuggestedBudget(amount: number) {
     if (!draft) return;
-    setError(null);
-    setIsLaunching(true);
-    try {
-      const result = await safeFetchJson<{ bounty?: BountyTicket }>('/api/bounties', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft),
-      });
-      if (!result.ok || !result.data.bounty) {
-        throw new Error(result.error || 'Failed to launch bounty ticket.');
-      }
-      onLaunched(result.data.bounty);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to launch bounty ticket.');
-    } finally {
-      setIsLaunching(false);
-    }
+    const updated = { ...draft, maxBudget: amount };
+    setDraft(updated);
+    setSanity(null);
+    // Re-check immediately so the Coral warning clears cleanly if now realistic
+    void safeFetchJson<{ sanity?: SanityResult }>('/api/sanity-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updated),
+    }).then((res) => {
+      if (res.ok && res.data.sanity) setSanity(res.data.sanity);
+    });
   }
 
   return (
@@ -126,17 +198,41 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
         )}
       </div>
 
+      {/* Blocked Buyer Banner (2 No-Show Strikes) */}
+      {isBlocked && (
+        <div role="alert" className="blocked-banner" id="buyer-blocked-banner">
+          <AlertTriangle size={18} strokeWidth={2.5} />
+          <div>
+            <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14 }}>
+              Account blocked from posting ({buyerStatus?.noShowStrikes ?? 2} no-show strikes)
+            </div>
+            <p style={{ fontSize: 12.5, marginTop: 2 }}>
+              Vendors reported 2 no-shows on your locked deals. Reset demo data in the footer to test fresh.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Step 1: Natural Language Prompt */}
       <div className="composer-card">
         <div className="composer-body">
-          <label htmlFor="bounty-prompt-input" className="section-label" style={{ display: 'block', marginBottom: 8 }}>
-            What do you need?
-          </label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+            <label htmlFor="bounty-prompt-input" className="section-label">
+              What do you need?
+            </label>
+            {buyerStatus?.otpVerified && !isBlocked && (
+              <span className="chip chip-sky" style={{ padding: '2px 7px', fontSize: 10.5 }}>
+                <ShieldCheck size={11} />
+                OTP Verified
+              </span>
+            )}
+          </div>
           <textarea
             id="bounty-prompt-input"
             className="composer-textarea"
             placeholder="e.g., Need an eggless birthday cake + dessert table for 15 people in Borivali under ₹3,500 by Saturday evening"
             value={prompt}
+            disabled={isBlocked}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -151,6 +247,7 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
                 key={item.label}
                 type="button"
                 className="prompt-chip"
+                disabled={isBlocked}
                 onClick={() => handleQuickPrompt(item.text)}
               >
                 <Sparkles size={12} color="#0284C7" />
@@ -160,49 +257,80 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
           </div>
         </div>
         <div className="composer-footer">
-          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-            {draft ? 'Parsed below — tweak any field before launch.' : 'Zero phone sharing. 15:00 hard expiry.'}
+          <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+            {draft
+              ? 'Sanity-checked before launch. Zero spam calls.'
+              : 'Anti-prank check active. Phone stays hidden.'}
           </span>
           <button
             type="button"
             id="parse-bounty-btn"
             className="btn btn-ink btn-sm"
-            disabled={isParsing || !prompt.trim()}
+            disabled={isParsing || !prompt.trim() || isBlocked}
             onClick={() => void runParse(prompt)}
           >
-            {isParsing ? 'Parsing…' : draft ? 'Re-parse' : 'Build Ticket'}
+            {isParsing ? 'Checking…' : draft ? 'Re-parse' : 'Build Ticket'}
             <ArrowRight size={14} />
           </button>
         </div>
       </div>
 
+      {/* Inline AI Sanity Check Coral Warning */}
+      {sanity && !sanity.ok && (
+        <div role="alert" className="sanity-warning" id="sanity-check-warning">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
+            <AlertTriangle size={17} strokeWidth={2.5} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div style={{ flex: 1 }}>
+              <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 13.5 }}>
+                Sanity check blocked this bounty
+              </div>
+              <p style={{ fontSize: 13, marginTop: 2, lineHeight: 1.4 }}>{sanity.reason}</p>
+              {sanity.suggestion && (
+                <p style={{ fontSize: 12, opacity: 0.9, marginTop: 4 }}>{sanity.suggestion}</p>
+              )}
+              {sanity.suggestedMinBudget && (
+                <button
+                  type="button"
+                  id="apply-suggested-budget-btn"
+                  className="btn btn-secondary btn-sm"
+                  style={{
+                    marginTop: 8,
+                    borderColor: 'var(--coral-dark)',
+                    color: 'var(--coral-dark)',
+                    boxShadow: '2px 2px 0px var(--coral-dark)',
+                  }}
+                  onClick={() => applySuggestedBudget(sanity.suggestedMinBudget!)}
+                >
+                  Adjust Cap to {formatINR(sanity.suggestedMinBudget)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: '10px 14px',
-            borderRadius: 'var(--radius-sm)',
-            border: '1.5px solid var(--coral-dark)',
-            background: 'var(--coral-tint)',
-            color: 'var(--coral-dark)',
-            fontSize: 13,
-            fontWeight: 600,
-          }}
-        >
+        <div role="alert" className="alert-coral">
           {error}
         </div>
       )}
 
       {/* Step 2: Editable Structured Bounty Ticket Preview */}
       {draft && (
-        <form onSubmit={handleLaunch} className="ticket" id="draft-bounty-ticket">
+        <form
+          onSubmit={handleLaunchSubmit}
+          className={`ticket${sanity && !sanity.ok ? ' urgent' : ''}`}
+          id="draft-bounty-ticket"
+        >
           <div className="ticket-progress-track">
             <div className="ticket-progress-fill" style={{ width: '100%' }} />
           </div>
 
           <div className="ticket-section stack-sm">
             <div className="ticket-top-row" style={{ marginBottom: 4 }}>
-              <span className="chip chip-sky">DRAFT TICKET</span>
+              <span className={`chip${sanity && !sanity.ok ? ' chip-coral' : ' chip-sky'}`}>
+                {sanity && !sanity.ok ? 'NEEDS ADJUSTMENT' : 'DRAFT TICKET'}
+              </span>
               <span className="kicker tabular">CLOCK STARTS AT 15:00</span>
             </div>
 
@@ -214,7 +342,10 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
                 id="draft-title"
                 className="field-input"
                 value={draft.title}
-                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                onChange={(e) => {
+                  setDraft({ ...draft, title: e.target.value });
+                  if (sanity && !sanity.ok) setSanity(null);
+                }}
                 placeholder="Concise summary of your request"
                 required
               />
@@ -229,14 +360,15 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
                 <input
                   id="draft-budget"
                   type="number"
-                  min={100}
+                  min={50}
                   max={5000000}
                   step={50}
                   className="field-input tabular"
                   value={draft.maxBudget}
-                  onChange={(e) =>
-                    setDraft({ ...draft, maxBudget: Math.max(0, Number(e.target.value)) })
-                  }
+                  onChange={(e) => {
+                    setDraft({ ...draft, maxBudget: Math.max(0, Number(e.target.value)) });
+                    if (sanity && !sanity.ok) setSanity(null);
+                  }}
                   required
                 />
               </div>
@@ -278,7 +410,10 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
                   id="draft-category"
                   className="field-select"
                   value={draft.category}
-                  onChange={(e) => setDraft({ ...draft, category: e.target.value })}
+                  onChange={(e) => {
+                    setDraft({ ...draft, category: e.target.value });
+                    if (sanity && !sanity.ok) setSanity(null);
+                  }}
                 >
                   {CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
@@ -345,6 +480,7 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
               className="btn btn-ghost btn-sm"
               onClick={() => {
                 setDraft(null);
+                setSanity(null);
                 setError(null);
               }}
             >
@@ -355,13 +491,31 @@ export function BuyerComposer({ onLaunched, onCancel }: BuyerComposerProps) {
               type="submit"
               id="launch-bounty-btn"
               className="btn btn-primary"
-              disabled={isLaunching}
+              disabled={isLaunching || isBlocked || Boolean(sanity && !sanity.ok)}
             >
-              {isLaunching ? 'Launching…' : `Launch • Cap ${formatINR(draft.maxBudget)}`}
+              {isLaunching
+                ? 'Launching…'
+                : sanity && !sanity.ok
+                ? 'Fix Request First'
+                : !buyerStatus?.otpVerified
+                ? `Verify & Launch • ${formatINR(draft.maxBudget)}`
+                : `Launch • Cap ${formatINR(draft.maxBudget)}`}
               <ArrowRight size={15} />
             </button>
           </div>
         </form>
+      )}
+
+      {showOtpModal && draft && (
+        <OtpModal
+          buyerId={buyerId}
+          onClose={() => setShowOtpModal(false)}
+          onVerified={(status) => {
+            setShowOtpModal(false);
+            onBuyerStatusUpdated(status);
+            void launchDraft(draft, true);
+          }}
+        />
       )}
     </section>
   );

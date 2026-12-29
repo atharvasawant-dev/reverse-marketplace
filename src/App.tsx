@@ -2,8 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Radio, RotateCcw } from 'lucide-react';
 import { BuyerView } from './components/BuyerView';
 import { VendorArena } from './components/VendorArena';
-import type { BountyTicket, DealPass, ServerMessage, UserRole } from './types';
-import { formatINR, getOrCreateVendorIdentity, safeFetchJson } from './utils';
+import type { BountyTicket, BuyerStatus, DealPass, ServerMessage, UserRole } from './types';
+import {
+  formatINR,
+  getOrCreateBuyerId,
+  getOrCreateVendorIdentity,
+  safeFetchJson,
+} from './utils';
 
 type ConnectionState = 'connecting' | 'connected' | 'offline';
 
@@ -14,6 +19,8 @@ function getInitialRole(): UserRole {
 
 export default function App() {
   const [role, setRole] = useState<UserRole>(getInitialRole);
+  const [buyerId] = useState(() => getOrCreateBuyerId());
+  const [buyerStatus, setBuyerStatus] = useState<BuyerStatus | null>(null);
   const [vendorIdentity, setVendorIdentity] = useState(() => getOrCreateVendorIdentity());
   const [bounties, setBounties] = useState<BountyTicket[]>([]);
   const [selectedBountyId, setSelectedBountyId] = useState<string | null>(null);
@@ -29,10 +36,12 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const roleRef = useRef<UserRole>(role);
   const vendorIdRef = useRef(vendorIdentity.id);
+  const buyerIdRef = useRef(buyerId);
   const toastTimerRef = useRef<number | null>(null);
 
   roleRef.current = role;
   vendorIdRef.current = vendorIdentity.id;
+  buyerIdRef.current = buyerId;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -76,7 +85,7 @@ export default function App() {
     }, 1800);
   }, []);
 
-  // Local 1-second ticker synchronized to server clock offset
+  // Local 500ms ticker synchronized to server clock offset
   useEffect(() => {
     const id = window.setInterval(() => {
       setNow(Date.now() + serverOffsetRef.current);
@@ -97,7 +106,9 @@ export default function App() {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${protocol}//${window.location.host}/ws?role=${encodeURIComponent(
         roleRef.current
-      )}&vendorId=${encodeURIComponent(vendorIdRef.current)}`;
+      )}&vendorId=${encodeURIComponent(vendorIdRef.current)}&buyerId=${encodeURIComponent(
+        buyerIdRef.current
+      )}`;
 
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -122,6 +133,9 @@ export default function App() {
           if (typeof msg.simulationEnabled === 'boolean') {
             setSimulationEnabled(msg.simulationEnabled);
           }
+          if (msg.buyerStatus) {
+            setBuyerStatus(msg.buyerStatus);
+          }
 
           if (msg.type === 'SNAPSHOT' && msg.bounties) {
             setBounties(msg.bounties);
@@ -131,7 +145,7 @@ export default function App() {
               return firstActive?.id || msg.bounties![0]?.id || null;
             });
             if (msg.reason === 'RESET') {
-              showToast('Demo bounties reset');
+              showToast('Demo bounties & trust records reset');
             }
           } else if (msg.type === 'BOUNTY_CREATED' && msg.bounty) {
             upsertBounty(msg.bounty);
@@ -157,6 +171,23 @@ export default function App() {
           } else if (msg.type === 'BOUNTY_EXPIRED' && msg.bounty) {
             upsertBounty(msg.bounty);
             showToast(`Expired: ${msg.bounty.title}`);
+          } else if (msg.type === 'CHAT_MESSAGE' && msg.bounty) {
+            upsertBounty(msg.bounty);
+            if (msg.confirmedNow) {
+              showToast('Handshake confirmed!');
+            }
+          } else if (msg.type === 'NO_SHOW_REPORTED' && msg.bounty) {
+            upsertBounty(msg.bounty);
+            showToast(
+              msg.buyerBlocked
+                ? 'No-show logged — buyer blocked (2 strikes)'
+                : `No-show logged — strike ${msg.strikes ?? 1}/2`
+            );
+          } else if (msg.type === 'DEAL_CANCELLED' && msg.bounty) {
+            upsertBounty(msg.bounty);
+            showToast('Handshake timed out — deal auto-cancelled');
+          } else if (msg.type === 'BUYER_STATUS' && msg.buyerStatus) {
+            setBuyerStatus(msg.buyerStatus);
           }
         } catch {
           // Ignore malformed payloads
@@ -205,39 +236,46 @@ export default function App() {
             type: 'SET_ROLE',
             role: nextRole,
             vendorId: vendorIdRef.current,
+            buyerId: buyerIdRef.current,
           })
         );
       } else {
-        void fetch(`/api/bounties?role=${nextRole}&vendorId=${encodeURIComponent(vendorIdRef.current)}`)
-          .then((r) => r.json())
-          .then((data) => {
-            syncServerClock(data.serverNow);
-            if (data.bounties) setBounties(data.bounties);
-          });
+        void safeFetchJson<{ serverNow?: number; bounties?: BountyTicket[] }>(
+          `/api/bounties?role=${nextRole}&vendorId=${encodeURIComponent(vendorIdRef.current)}`
+        ).then((res) => {
+          if (res.ok) {
+            syncServerClock(res.data.serverNow);
+            if (res.data.bounties) setBounties(res.data.bounties);
+          }
+        });
       }
     },
     [role, syncServerClock]
   );
 
-  const handleUpdateVendorName = useCallback((name: string) => {
-    setVendorIdentity((prev) => {
-      const next = {
-        ...prev,
-        name,
-        handle: name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '.')
-          .replace(/^\.+|\.+$/g, '') || 'local.studio',
-      };
-      try {
-        localStorage.setItem('flipbid_vendor_identity', JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-    showToast(`Bidding profile updated to ${name}`);
-  }, [showToast]);
+  const handleUpdateVendorName = useCallback(
+    (name: string) => {
+      setVendorIdentity((prev) => {
+        const next = {
+          ...prev,
+          name,
+          handle:
+            name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '.')
+              .replace(/^\.+|\.+$/g, '') || 'local.studio',
+        };
+        try {
+          localStorage.setItem('flipbid_vendor_identity', JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+      showToast(`Bidding profile updated to ${name}`);
+    },
+    [showToast]
+  );
 
   const handleToggleSimulation = useCallback(
     async (enabled: boolean, targetBountyId: string | null) => {
@@ -277,10 +315,18 @@ export default function App() {
   );
 
   const handleAcceptOffer = useCallback(
-    async (bountyId: string, offerId: string) => {
+    async (bountyId: string, offerId: string, paymentMethod: string) => {
       const result = await safeFetchJson<{ bounty?: BountyTicket; dealPass?: DealPass }>(
         `/api/bounties/${bountyId}/offers/${offerId}/accept`,
-        { method: 'POST' }
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            buyerId: buyerIdRef.current,
+            tokenPaid: true,
+            paymentMethod,
+          }),
+        }
       );
       if (!result.ok) {
         showToast(result.error || 'Could not lock offer');
@@ -288,7 +334,33 @@ export default function App() {
       }
       if (result.data.bounty) upsertBounty(result.data.bounty);
       if (result.data.dealPass) {
-        showToast(`Locked! Deal Pass ${result.data.dealPass.bookingCode} issued`);
+        showToast(`₹49 token held • Deal Pass ${result.data.dealPass.bookingCode}`);
+      }
+    },
+    [showToast, upsertBounty]
+  );
+
+  const handleReportNoShow = useCallback(
+    async (bountyId: string) => {
+      const result = await safeFetchJson<{
+        bounty?: BountyTicket;
+        buyerStatus?: BuyerStatus;
+      }>(`/api/bounties/${bountyId}/no-show`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vendorId: vendorIdRef.current }),
+      });
+      if (!result.ok) {
+        showToast(result.error || 'Could not report no-show');
+        return;
+      }
+      if (result.data.bounty) upsertBounty(result.data.bounty);
+      if (result.data.buyerStatus) {
+        showToast(
+          result.data.buyerStatus.blocked
+            ? 'No-show reported • ₹49 forfeited • Buyer blocked'
+            : `No-show reported • Strike ${result.data.buyerStatus.noShowStrikes}/2 logged`
+        );
       }
     },
     [showToast, upsertBounty]
@@ -309,7 +381,26 @@ export default function App() {
       setSelectedBountyId(result.data.bounties[0]?.id || null);
       setShowComposer(false);
     }
-    showToast('Seed bounties restored');
+    setBuyerStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            otpVerified: false,
+            blocked: false,
+            noShowStrikes: 0,
+            trust: {
+              label: 'New Buyer',
+              verified: false,
+              completedDeals: 0,
+              totalDeals: 0,
+              noShowStrikes: 0,
+              blocked: false,
+              tier: 'new',
+            },
+          }
+        : null
+    );
+    showToast('Seed bounties & trust records restored');
   }, [showToast, syncServerClock]);
 
   const activeCount = useMemo(
@@ -369,7 +460,13 @@ export default function App() {
             }
           >
             <span className="conn-dot" />
-            <span>{connectionState === 'connected' ? 'Live' : connectionState === 'connecting' ? 'Sync' : 'Offline'}</span>
+            <span>
+              {connectionState === 'connected'
+                ? 'Live'
+                : connectionState === 'connecting'
+                ? 'Sync'
+                : 'Offline'}
+            </span>
           </span>
         </div>
       </header>
@@ -378,19 +475,25 @@ export default function App() {
         {role === 'buyer' ? (
           <BuyerView
             bounties={bounties}
+            buyerId={buyerId}
+            buyerStatus={buyerStatus}
+            onBuyerStatusUpdated={setBuyerStatus}
             selectedBountyId={selectedBountyId}
             onSelectBounty={setSelectedBountyId}
             showComposer={showComposer}
             onToggleComposer={setShowComposer}
             now={now}
             simulationEnabled={simulationEnabled}
-            onToggleSimulation={(enabled, targetId) => void handleToggleSimulation(enabled, targetId)}
+            onToggleSimulation={(enabled, targetId) =>
+              void handleToggleSimulation(enabled, targetId)
+            }
             newlyArrivedOfferIds={newlyArrivedOfferIds}
             onBountyLaunched={(bounty) => {
               upsertBounty(bounty);
               setSelectedBountyId(bounty.id);
               showToast(`Bounty #${bounty.id} live — 15:00 ticking`);
             }}
+            onBountyUpdated={upsertBounty}
             onDismissOffer={handleDismissOffer}
             onAcceptOffer={handleAcceptOffer}
             onSwitchToVendor={() => handleRoleChange('vendor')}
@@ -406,6 +509,8 @@ export default function App() {
               upsertBounty(updated);
               showToast('Structured offer sent live');
             }}
+            onBountyUpdated={upsertBounty}
+            onReportNoShow={handleReportNoShow}
             onResetDemo={handleResetDemo}
           />
         )}

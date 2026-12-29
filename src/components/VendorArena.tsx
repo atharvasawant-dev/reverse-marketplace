@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   Check,
   Edit3,
@@ -8,6 +9,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  UserCheck,
 } from 'lucide-react';
 import type { BountyTicket } from '../types';
 import { BOUNTY_TOTAL_MS, URGENT_THRESHOLD_MS, formatINR } from '../utils';
@@ -26,6 +28,8 @@ interface VendorArenaProps {
   };
   onUpdateVendorName: (name: string) => void;
   onOfferSubmitted: (bounty: BountyTicket) => void;
+  onBountyUpdated: (bounty: BountyTicket) => void;
+  onReportNoShow: (bountyId: string) => Promise<void>;
   onResetDemo: () => Promise<void>;
 }
 
@@ -35,6 +39,8 @@ export function VendorArena({
   vendorIdentity,
   onUpdateVendorName,
   onOfferSubmitted,
+  onBountyUpdated,
+  onReportNoShow,
   onResetDemo,
 }: VendorArenaProps) {
   const [activeTicket, setActiveTicket] = useState<BountyTicket | null>(null);
@@ -100,15 +106,24 @@ export function VendorArena({
       <div className="privacy-strip">
         <ShieldCheck size={16} />
         <span>
-          <strong>Zero-spam arena:</strong> Buyer contact details remain hidden. You only see
-          anonymized market pressure until your offer wins.
+          <strong>Zero-spam arena:</strong> Buyer identity &amp; phone remain hidden. Check each
+          ticket&apos;s reliability badge before bidding.
         </span>
       </div>
 
-      {/* Won Deal Passes (if this vendor won a bounty!) */}
+      {/* Won Deal Passes (with Live 10:00 Handshake Chat + Report No-Show) */}
       {wonBounties.map((b) =>
         b.dealPass ? (
-          <DealPassCard key={b.id} dealPass={b.dealPass} perspective="vendor" />
+          <DealPassCard
+            key={b.id}
+            dealPass={b.dealPass}
+            buyerTrust={b.buyerTrust}
+            now={now}
+            vendorId={vendorIdentity.id}
+            perspective="vendor"
+            onReportNoShow={onReportNoShow}
+            onBountyUpdated={onBountyUpdated}
+          />
         ) : null
       )}
 
@@ -135,6 +150,7 @@ export function VendorArena({
               bounty.ownOffers && bounty.ownOffers.length > 0
                 ? bounty.ownOffers[bounty.ownOffers.length - 1]
                 : null;
+            const trust = bounty.buyerTrust;
 
             return (
               <article
@@ -159,6 +175,23 @@ export function VendorArena({
                       expiresAt={bounty.expiresAt}
                       now={now}
                     />
+                  </div>
+
+                  {/* Crisp Buyer Reliability Trust Pill */}
+                  <div style={{ marginBottom: 8 }}>
+                    <span
+                      className={`trust-pill tier-${trust.tier}`}
+                      id={`trust-pill-${bounty.id}`}
+                    >
+                      {trust.tier === 'warning' || trust.tier === 'blocked' ? (
+                        <AlertTriangle size={11} strokeWidth={2.5} />
+                      ) : trust.tier === 'verified' ? (
+                        <ShieldCheck size={11} strokeWidth={2.5} />
+                      ) : (
+                        <UserCheck size={11} strokeWidth={2.3} />
+                      )}
+                      <span>{trust.label}</span>
+                    </span>
                   </div>
 
                   <h2 className="ticket-title">{bounty.title}</h2>

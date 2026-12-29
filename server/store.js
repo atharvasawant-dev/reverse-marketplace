@@ -1,5 +1,15 @@
 import crypto from 'node:crypto';
-import { BOUNTY_DURATION_MS, VENDOR_DIRECTORY, createSeedBounties } from './seed.js';
+import {
+  BOUNTY_DURATION_MS,
+  VENDOR_DIRECTORY,
+  createSeedBounties,
+  createSeedBuyers,
+} from './seed.js';
+import { validateBountySanity } from './sanity.js';
+
+export const TOKEN_AMOUNT_INR = 49;
+export const HANDSHAKE_DURATION_MS = 10 * 60 * 1000; // 10:00 handshake window
+export const MAX_NO_SHOW_STRIKES = 2;
 
 const BOOKING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -14,6 +24,17 @@ function makeBookingCode() {
 
 function makeId(prefix) {
   return `${prefix}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function maskPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  const tail = digits.slice(-4) || '0000';
+  return `+91 ••••• •${tail}`;
+}
+
+function containsPhoneNumber(text) {
+  // Detect 10-digit Indian mobile numbers (with optional +91/spaces/dashes)
+  return /(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/.test(text) || /\b\d{10}\b/.test(text.replace(/[\s-]/g, ''));
 }
 
 function computeMarketPressure(bounty) {
@@ -41,9 +62,70 @@ function computeMarketPressure(bounty) {
   };
 }
 
+function formatTrustSummary(buyer) {
+  if (!buyer) {
+    return {
+      label: 'New Buyer',
+      verified: false,
+      completedDeals: 0,
+      totalDeals: 0,
+      noShowStrikes: 0,
+      blocked: false,
+      tier: 'new',
+    };
+  }
+
+  if (buyer.blocked || buyer.noShowStrikes >= MAX_NO_SHOW_STRIKES) {
+    return {
+      label: `Blocked • ${buyer.noShowStrikes} Strikes`,
+      verified: buyer.otpVerified,
+      completedDeals: buyer.completedDeals,
+      totalDeals: buyer.totalDeals,
+      noShowStrikes: buyer.noShowStrikes,
+      blocked: true,
+      tier: 'blocked',
+    };
+  }
+
+  if (buyer.noShowStrikes === 1) {
+    return {
+      label: `1 Strike • ${buyer.completedDeals}/${buyer.totalDeals} Done`,
+      verified: buyer.otpVerified,
+      completedDeals: buyer.completedDeals,
+      totalDeals: buyer.totalDeals,
+      noShowStrikes: 1,
+      blocked: false,
+      tier: 'warning',
+    };
+  }
+
+  if (buyer.totalDeals > 0 && buyer.completedDeals > 0) {
+    return {
+      label: `Verified • ${buyer.completedDeals}/${buyer.totalDeals} Completed`,
+      verified: buyer.otpVerified,
+      completedDeals: buyer.completedDeals,
+      totalDeals: buyer.totalDeals,
+      noShowStrikes: buyer.noShowStrikes,
+      blocked: false,
+      tier: 'verified',
+    };
+  }
+
+  return {
+    label: buyer.otpVerified ? 'New Buyer • OTP Verified' : 'New Buyer',
+    verified: buyer.otpVerified,
+    completedDeals: buyer.completedDeals,
+    totalDeals: buyer.totalDeals,
+    noShowStrikes: buyer.noShowStrikes,
+    blocked: false,
+    tier: 'new',
+  };
+}
+
 export class FlipbidStore {
   constructor() {
     this.bounties = new Map();
+    this.buyers = new Map();
     this.simulationEnabled = false;
     this.simulationTargetBountyId = null;
     this.lastSimTickAt = 0;
@@ -52,6 +134,10 @@ export class FlipbidStore {
 
   seed() {
     this.bounties.clear();
+    this.buyers.clear();
+    for (const buyer of createSeedBuyers()) {
+      this.buyers.set(buyer.id, buyer);
+    }
     const initial = createSeedBounties(Date.now());
     for (const bounty of initial) {
       this.bounties.set(bounty.id, bounty);
@@ -65,10 +151,78 @@ export class FlipbidStore {
     this.seed();
   }
 
+  getOrCreateBuyer(buyerId) {
+    const cleanId = String(buyerId || 'default-buyer').trim().slice(0, 64) || 'default-buyer';
+    let buyer = this.buyers.get(cleanId);
+    if (!buyer) {
+      buyer = {
+        id: cleanId,
+        otpVerified: false,
+        completedDeals: 0,
+        totalDeals: 0,
+        noShowStrikes: 0,
+        blocked: false,
+        phoneMasked: null,
+      };
+      this.buyers.set(cleanId, buyer);
+    }
+    return buyer;
+  }
+
+  getBuyerStatus(buyerId) {
+    const buyer = this.getOrCreateBuyer(buyerId);
+    return {
+      id: buyer.id,
+      otpVerified: buyer.otpVerified,
+      blocked: buyer.blocked,
+      noShowStrikes: buyer.noShowStrikes,
+      maxStrikes: MAX_NO_SHOW_STRIKES,
+      trust: formatTrustSummary(buyer),
+    };
+  }
+
+  verifyBuyerOtp(buyerId, phone, otp) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.length < 10) {
+      return { error: 'Enter a valid 10-digit mobile number.', status: 400 };
+    }
+    const code = String(otp || '').replace(/\D/g, '');
+    if (code.length !== 4) {
+      return { error: 'Enter any 4-digit verification code.', status: 400 };
+    }
+    const buyer = this.getOrCreateBuyer(buyerId);
+    if (buyer.blocked) {
+      return {
+        error: 'This account is blocked due to 2 no-show strikes and cannot post new bounties.',
+        status: 403,
+      };
+    }
+    buyer.otpVerified = true;
+    buyer.phoneMasked = maskPhone(digits);
+    return { buyer: this.getBuyerStatus(buyer.id) };
+  }
+
+  serializeDealPass(dealPass) {
+    if (!dealPass) return null;
+    return {
+      ...dealPass,
+      // Keep vendor phone/email hidden until the buyer completes the in-app handshake
+      vendorPhone: dealPass.handshakeConfirmed ? dealPass.vendorPhone : undefined,
+      vendorEmail: dealPass.handshakeConfirmed ? dealPass.vendorEmail : undefined,
+      messages: [...dealPass.messages],
+      token: { ...dealPass.token },
+    };
+  }
+
   serializeBounty(bounty, role = 'buyer', vendorId = '') {
     const market = computeMarketPressure(bounty);
+    const buyer = this.buyers.get(bounty.buyerId);
+    const buyerTrust = formatTrustSummary(buyer);
+
     const base = {
       id: bounty.id,
+      buyerId: bounty.buyerId,
+      buyerTrust,
       prompt: bounty.prompt,
       title: bounty.title,
       category: bounty.category,
@@ -107,12 +261,14 @@ export class FlipbidStore {
 
       return {
         ...base,
+        // Never leak buyerId to vendors — keep buyer strictly anonymous
+        buyerId: undefined,
         ownOffers,
-        dealPass: won ? bounty.dealPass : null,
+        dealPass: won ? this.serializeDealPass(bounty.dealPass) : null,
       };
     }
 
-    // Buyer view: sees all structured offers (including dismissed flag so UI can filter or count)
+    // Buyer view: sees all structured offers (contact stays hidden until handshake completes)
     return {
       ...base,
       offers: bounty.offers.map((o) => ({
@@ -129,17 +285,21 @@ export class FlipbidStore {
         pitch: o.pitch,
         createdAt: o.createdAt,
         status: o.status,
-        // Keep contact details hidden until this specific offer wins & locks the Deal Pass
-        phone: bounty.dealPass?.offerId === o.id ? o.phone : undefined,
-        email: bounty.dealPass?.offerId === o.id ? o.email : undefined,
+        phone:
+          bounty.dealPass?.offerId === o.id && bounty.dealPass?.handshakeConfirmed
+            ? o.phone
+            : undefined,
+        email:
+          bounty.dealPass?.offerId === o.id && bounty.dealPass?.handshakeConfirmed
+            ? o.email
+            : undefined,
       })),
-      dealPass: bounty.dealPass || null,
+      dealPass: this.serializeDealPass(bounty.dealPass),
     };
   }
 
   getAllBounties(role = 'buyer', vendorId = '') {
     const list = Array.from(this.bounties.values()).sort((a, b) => {
-      // Active first (newest first, with urgent ones accessible), then locked, then expired
       const rank = { ACTIVE: 0, LOCKED: 1, EXPIRED: 2 };
       const rDiff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
       if (rDiff !== 0) return rDiff;
@@ -161,6 +321,7 @@ export class FlipbidStore {
     const deadline = String(payload.deadline || '').trim();
     const prompt = String(payload.prompt || title).trim();
     const maxBudget = Math.round(Number(payload.maxBudget));
+    const buyerId = String(payload.buyerId || 'default-buyer').trim().slice(0, 64);
     const mustHaves = Array.isArray(payload.mustHaves)
       ? payload.mustHaves
           .map((t) => String(t || '').trim())
@@ -168,23 +329,53 @@ export class FlipbidStore {
           .slice(0, 6)
       : [];
 
+    const buyer = this.getOrCreateBuyer(buyerId);
+    if (buyer.blocked || buyer.noShowStrikes >= MAX_NO_SHOW_STRIKES) {
+      return {
+        error: 'Your account is blocked after 2 no-show strikes and cannot post new bounties.',
+        code: 'BUYER_BLOCKED',
+        status: 403,
+      };
+    }
+
+    // 1. AI Sanity Check — block gibberish, jokes, and impossible budgets before OTP or launch
+    const sanity = validateBountySanity({ prompt, title, category, maxBudget, mustHaves });
+    if (!sanity.ok) {
+      return {
+        error: sanity.reason,
+        sanity,
+        code: sanity.code,
+        status: 400,
+      };
+    }
+
+    // 2. Hidden OTP gate for first-time unverified buyers
+    if (payload.requireOtp !== false && !buyer.otpVerified) {
+      return {
+        error: 'Quick phone verification required before launching your first bounty.',
+        code: 'OTP_REQUIRED',
+        status: 403,
+      };
+    }
+
     if (!title || title.length < 3) {
-      return { error: 'Please provide a clear title for your bounty ticket.' };
+      return { error: 'Please provide a clear title for your bounty ticket.', status: 400 };
     }
     if (!Number.isFinite(maxBudget) || maxBudget < 100 || maxBudget > 5000000) {
-      return { error: 'Max budget must be between ₹100 and ₹50,00,000.' };
+      return { error: 'Max budget must be between ₹100 and ₹50,00,000.', status: 400 };
     }
     if (!location) {
-      return { error: 'Location is required so local vendors know where to fulfill.' };
+      return { error: 'Location is required so local vendors know where to fulfill.', status: 400 };
     }
     if (!deadline) {
-      return { error: 'Deadline is required before launching the 15-minute clock.' };
+      return { error: 'Deadline is required before launching the 15-minute clock.', status: 400 };
     }
 
     const now = Date.now();
     const id = makeId('BNT');
     const bounty = {
       id,
+      buyerId: buyer.id,
       prompt,
       title: title.slice(0, 72),
       category: category.slice(0, 32),
@@ -302,7 +493,7 @@ export class FlipbidStore {
     return { bounty, offer };
   }
 
-  acceptOffer(bountyId, offerId) {
+  acceptOffer(bountyId, offerId, options = {}) {
     const bounty = this.bounties.get(bountyId);
     if (!bounty) return { error: 'Bounty ticket not found.', status: 404 };
 
@@ -320,6 +511,14 @@ export class FlipbidStore {
       };
     }
 
+    if (options.tokenPaid !== true) {
+      return {
+        error: `Confirm the ₹${TOKEN_AMOUNT_INR} refundable token via UPI to lock this deal.`,
+        code: 'TOKEN_REQUIRED',
+        status: 400,
+      };
+    }
+
     const winner = bounty.offers.find((o) => o.id === offerId);
     if (!winner) return { error: 'Selected offer not found.', status: 404 };
     if (winner.status === 'DISMISSED') {
@@ -334,6 +533,15 @@ export class FlipbidStore {
       }
     }
 
+    const paymentMethod = String(options.paymentMethod || 'UPI').trim().slice(0, 24);
+    const balanceDue = Math.max(0, winner.price - TOKEN_AMOUNT_INR);
+
+    // Track deal on buyer profile
+    const buyer = this.buyers.get(bounty.buyerId);
+    if (buyer) {
+      buyer.totalDeals += 1;
+    }
+
     bounty.status = 'LOCKED';
     bounty.lockedAt = now;
     bounty.dealPass = {
@@ -345,6 +553,7 @@ export class FlipbidStore {
       deadline: bounty.deadline,
       maxBudget: bounty.maxBudget,
       lockedPrice: winner.price,
+      balanceDue,
       savings: Math.max(0, bounty.maxBudget - winner.price),
       offerId: winner.id,
       vendorId: winner.vendorId,
@@ -358,9 +567,141 @@ export class FlipbidStore {
       vendorPhone: winner.phone,
       vendorEmail: winner.email,
       lockedAt: now,
+      token: {
+        amount: TOKEN_AMOUNT_INR,
+        status: 'HELD', // HELD | FORFEITED | REFUNDED
+        method: paymentMethod,
+        paidAt: now,
+      },
+      handshakeExpiresAt: now + HANDSHAKE_DURATION_MS,
+      handshakeConfirmed: false,
+      handshakeStatus: 'AWAITING_BUYER', // AWAITING_BUYER | CONFIRMED | AUTO_CANCELLED | NO_SHOW
+      noShowReportedAt: null,
+      cancelledAt: null,
+      messages: [
+        {
+          id: makeId('MSG'),
+          sender: 'system',
+          text: `Deal locked with ₹${TOKEN_AMOUNT_INR} token held. Buyer: send a confirmation message within 10:00 to confirm details — phone numbers stay hidden.`,
+          createdAt: now,
+        },
+      ],
     };
 
     return { bounty, dealPass: bounty.dealPass };
+  }
+
+  postChatMessage(bountyId, { sender, text }) {
+    const bounty = this.bounties.get(bountyId);
+    if (!bounty || !bounty.dealPass) {
+      return { error: 'Locked Deal Pass not found.', status: 404 };
+    }
+
+    const dp = bounty.dealPass;
+    if (dp.handshakeStatus === 'AUTO_CANCELLED') {
+      return {
+        error: 'This Deal Pass auto-cancelled because the 10-minute handshake timed out.',
+        status: 409,
+      };
+    }
+    if (dp.handshakeStatus === 'NO_SHOW') {
+      return {
+        error: 'Chat is closed because a no-show was reported on this deal.',
+        status: 409,
+      };
+    }
+
+    const role = sender === 'vendor' ? 'vendor' : 'buyer';
+    const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
+      return { error: 'Message cannot be empty.', status: 400 };
+    }
+    if (cleaned.length > 240) {
+      return { error: 'Messages must be 240 characters or fewer.', status: 400 };
+    }
+    if (containsPhoneNumber(cleaned)) {
+      return {
+        error: 'Keep it in-app: phone numbers are blocked inside Handshake Chat to protect privacy.',
+        code: 'PHONE_BLOCKED',
+        status: 400,
+      };
+    }
+
+    const now = Date.now();
+    const message = {
+      id: makeId('MSG'),
+      sender: role,
+      text: cleaned,
+      createdAt: now,
+    };
+    dp.messages.push(message);
+
+    let confirmedNow = false;
+    if (role === 'buyer' && !dp.handshakeConfirmed) {
+      dp.handshakeConfirmed = true;
+      dp.handshakeStatus = 'CONFIRMED';
+      confirmedNow = true;
+      const buyer = this.buyers.get(bounty.buyerId);
+      if (buyer) {
+        buyer.completedDeals += 1;
+      }
+      dp.messages.push({
+        id: makeId('MSG'),
+        sender: 'system',
+        text: 'Handshake confirmed! Auto-cancel stopped and partner details are ready.',
+        createdAt: now + 1,
+      });
+    }
+
+    return { bounty, message, confirmedNow };
+  }
+
+  reportNoShow(bountyId, vendorId = '') {
+    const bounty = this.bounties.get(bountyId);
+    if (!bounty || !bounty.dealPass) {
+      return { error: 'Locked Deal Pass not found.', status: 404 };
+    }
+
+    const dp = bounty.dealPass;
+    if (vendorId && dp.vendorId !== vendorId) {
+      return { error: 'Only the fulfilling vendor on this deal can report a no-show.', status: 403 };
+    }
+    if (dp.handshakeStatus === 'NO_SHOW') {
+      return { error: 'A no-show has already been reported for this deal.', status: 409 };
+    }
+    if (dp.handshakeStatus === 'AUTO_CANCELLED') {
+      return { error: 'This deal was already auto-cancelled and the token refunded.', status: 409 };
+    }
+
+    const now = Date.now();
+    dp.handshakeStatus = 'NO_SHOW';
+    dp.noShowReportedAt = now;
+    dp.token.status = 'FORFEITED';
+
+    const buyer = this.getOrCreateBuyer(bounty.buyerId);
+    buyer.noShowStrikes += 1;
+    // Revert optimistic completion credit if handshake had bumped it
+    if (dp.handshakeConfirmed && buyer.completedDeals > 0) {
+      buyer.completedDeals -= 1;
+    }
+    if (buyer.noShowStrikes >= MAX_NO_SHOW_STRIKES) {
+      buyer.blocked = true;
+    }
+
+    dp.messages.push({
+      id: makeId('MSG'),
+      sender: 'system',
+      text: buyer.blocked
+        ? `No-show reported. ₹${TOKEN_AMOUNT_INR} token forfeited to vendor. Buyer reached ${buyer.noShowStrikes} strikes and is now blocked from posting.`
+        : `No-show reported. ₹${TOKEN_AMOUNT_INR} token forfeited to vendor. Strike ${buyer.noShowStrikes}/${MAX_NO_SHOW_STRIKES} logged on buyer.`,
+      createdAt: now,
+    });
+
+    return {
+      bounty,
+      buyerStatus: this.getBuyerStatus(buyer.id),
+      buyerId: buyer.id,
+    };
   }
 
   expireStaleBounties(now = Date.now()) {
@@ -374,6 +715,36 @@ export class FlipbidStore {
     return expiredIds;
   }
 
+  expireStaleHandshakes(now = Date.now()) {
+    const cancelledIds = [];
+    for (const bounty of this.bounties.values()) {
+      const dp = bounty.dealPass;
+      if (
+        bounty.status === 'LOCKED' &&
+        dp &&
+        !dp.handshakeConfirmed &&
+        dp.handshakeStatus === 'AWAITING_BUYER' &&
+        now >= dp.handshakeExpiresAt
+      ) {
+        dp.handshakeStatus = 'AUTO_CANCELLED';
+        dp.cancelledAt = now;
+        dp.token.status = 'REFUNDED';
+        const winOffer = bounty.offers.find((o) => o.id === dp.offerId);
+        if (winOffer) {
+          winOffer.status = 'RELEASED';
+        }
+        dp.messages.push({
+          id: makeId('MSG'),
+          sender: 'system',
+          text: 'Auto-cancelled: buyer did not confirm within 10:00. Vendor slot released & ₹49 token refunded.',
+          createdAt: now,
+        });
+        cancelledIds.push(bounty.id);
+      }
+    }
+    return cancelledIds;
+  }
+
   generateSimulatedOffer(preferredBountyId = null) {
     const active = Array.from(this.bounties.values()).filter((b) => b.status === 'ACTIVE');
     if (active.length === 0) return null;
@@ -381,12 +752,15 @@ export class FlipbidStore {
     let target = null;
     if (preferredBountyId) {
       const candidate = this.bounties.get(preferredBountyId);
-      if (candidate && candidate.status === 'ACTIVE' && candidate.offers.filter((o) => o.status === 'PENDING').length < 9) {
+      if (
+        candidate &&
+        candidate.status === 'ACTIVE' &&
+        candidate.offers.filter((o) => o.status === 'PENDING').length < 9
+      ) {
         target = candidate;
       }
     }
     if (!target) {
-      // Pick the active bounty with fewest pending offers so all feel lively
       const sorted = [...active].sort(
         (a, b) =>
           a.offers.filter((o) => o.status === 'PENDING').length -
@@ -417,18 +791,15 @@ export class FlipbidStore {
     let price;
 
     if (market.lowestOfferPrice !== null && Math.random() < 0.72) {
-      // Competitive undercut: 2% to 8% below current lowest, never below 62% of budget
       const stepFactor = 0.02 + Math.random() * 0.06;
       const undercut = Math.round(market.lowestOfferPrice * (1 - stepFactor));
       const floor = Math.round(maxBudget * 0.62);
       price = Math.max(floor, undercut);
     } else {
-      // Value-focused bid closer to budget with extra perks
       const ratio = 0.8 + Math.random() * 0.16;
       price = Math.round(maxBudget * ratio);
     }
 
-    // Round cleanly to nearest ₹50 or ₹100 for authentic pricing
     const roundTo = maxBudget >= 10000 ? 100 : 50;
     price = Math.max(roundTo, Math.min(maxBudget, Math.round(price / roundTo) * roundTo));
 

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   Check,
   IndianRupee,
@@ -11,7 +12,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import type { BountyTicket, BuyerOffer, SortMode } from '../types';
+import type { BountyTicket, BuyerOffer, BuyerStatus, SortMode } from '../types';
 import {
   BOUNTY_TOTAL_MS,
   URGENT_THRESHOLD_MS,
@@ -22,9 +23,13 @@ import {
 import { BuyerComposer } from './BuyerComposer';
 import { DealPassCard } from './DealPassCard';
 import { TicketTimer } from './TicketTimer';
+import { TokenConfirmSheet } from './TokenConfirmSheet';
 
 interface BuyerViewProps {
   bounties: BountyTicket[];
+  buyerId: string;
+  buyerStatus: BuyerStatus | null;
+  onBuyerStatusUpdated: (status: BuyerStatus) => void;
   selectedBountyId: string | null;
   onSelectBounty: (id: string) => void;
   showComposer: boolean;
@@ -34,14 +39,18 @@ interface BuyerViewProps {
   onToggleSimulation: (enabled: boolean, targetBountyId: string | null) => void;
   newlyArrivedOfferIds: Set<string>;
   onBountyLaunched: (bounty: BountyTicket) => void;
+  onBountyUpdated: (bounty: BountyTicket) => void;
   onDismissOffer: (bountyId: string, offerId: string) => Promise<void>;
-  onAcceptOffer: (bountyId: string, offerId: string) => Promise<void>;
+  onAcceptOffer: (bountyId: string, offerId: string, paymentMethod: string) => Promise<void>;
   onSwitchToVendor: () => void;
   onResetDemo: () => Promise<void>;
 }
 
 export function BuyerView({
   bounties,
+  buyerId,
+  buyerStatus,
+  onBuyerStatusUpdated,
   selectedBountyId,
   onSelectBounty,
   showComposer,
@@ -51,6 +60,7 @@ export function BuyerView({
   onToggleSimulation,
   newlyArrivedOfferIds,
   onBountyLaunched,
+  onBountyUpdated,
   onDismissOffer,
   onAcceptOffer,
   onSwitchToVendor,
@@ -58,6 +68,7 @@ export function BuyerView({
 }: BuyerViewProps) {
   const [sortMode, setSortMode] = useState<SortMode>('best_value');
   const [busyOfferId, setBusyOfferId] = useState<string | null>(null);
+  const [pendingTokenOffer, setPendingTokenOffer] = useState<BuyerOffer | null>(null);
 
   const selectedBounty = useMemo(() => {
     if (!bounties.length) return null;
@@ -79,6 +90,9 @@ export function BuyerView({
     return (
       <div className="stack-lg">
         <BuyerComposer
+          buyerId={buyerId}
+          buyerStatus={buyerStatus}
+          onBuyerStatusUpdated={onBuyerStatusUpdated}
           onLaunched={(bounty) => {
             onBountyLaunched(bounty);
             onToggleComposer(false);
@@ -109,11 +123,13 @@ export function BuyerView({
 
   const topOfferId = visibleOffers[0]?.id || null;
 
-  async function handleAccept(offerId: string) {
-    if (!selectedBounty) return;
+  async function handleConfirmToken(paymentMethod: string) {
+    if (!selectedBounty || !pendingTokenOffer) return;
+    const offerId = pendingTokenOffer.id;
     setBusyOfferId(offerId);
     try {
-      await onAcceptOffer(selectedBounty.id, offerId);
+      await onAcceptOffer(selectedBounty.id, offerId, paymentMethod);
+      setPendingTokenOffer(null);
     } finally {
       setBusyOfferId(null);
     }
@@ -148,6 +164,17 @@ export function BuyerView({
         </button>
       </div>
 
+      {/* Warning / Blocked banner if buyer has strikes */}
+      {buyerStatus && buyerStatus.blocked && (
+        <div role="alert" className="blocked-banner" id="buyer-view-blocked-banner">
+          <AlertTriangle size={17} strokeWidth={2.5} />
+          <div>
+            <strong>Blocked after {buyerStatus.noShowStrikes} no-show strikes.</strong>{' '}
+            <span>New bounties are paused to protect vendors.</span>
+          </div>
+        </div>
+      )}
+
       {/* Horizontal Ticket Switcher */}
       <div className="ticket-switcher" role="tablist" aria-label="Your bounty tickets">
         {bounties.map((b) => {
@@ -172,12 +199,15 @@ export function BuyerView({
         })}
       </div>
 
-      {/* Locked State: Full Deal Pass Receipt */}
+      {/* Locked State: Full Deal Pass Receipt with Live Handshake Chat */}
       {selectedBounty.status === 'LOCKED' && selectedBounty.dealPass ? (
         <DealPassCard
           dealPass={selectedBounty.dealPass}
+          buyerTrust={selectedBounty.buyerTrust}
+          now={now}
           perspective="buyer"
           onNewBounty={() => onToggleComposer(true)}
+          onBountyUpdated={onBountyUpdated}
         />
       ) : (
         /* Active or Expired Boarding-Pass Bounty Ticket */
@@ -448,7 +478,7 @@ export function BuyerView({
                           type="button"
                           className="btn btn-ink btn-sm"
                           disabled={isBusy}
-                          onClick={() => void handleAccept(offer.id)}
+                          onClick={() => setPendingTokenOffer(offer)}
                         >
                           <Lock size={13} />
                           {isBusy ? 'Locking…' : 'Accept & Lock'}
@@ -461,6 +491,15 @@ export function BuyerView({
             </div>
           )}
         </section>
+      )}
+
+      {pendingTokenOffer && selectedBounty && (
+        <TokenConfirmSheet
+          bounty={selectedBounty}
+          offer={pendingTokenOffer}
+          onClose={() => setPendingTokenOffer(null)}
+          onConfirm={handleConfirmToken}
+        />
       )}
     </div>
   );

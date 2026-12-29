@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parseBountyPrompt } from './parser.js';
+import { validateBountySanity } from './sanity.js';
 import { FlipbidStore } from './store.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,6 +40,20 @@ function broadcastBountyEvent(type, bounty, extra = {}) {
   }
 }
 
+function broadcastBuyerStatus(buyerId) {
+  const status = store.getBuyerStatus(buyerId);
+  const serverNow = Date.now();
+  for (const [ws, meta] of clients.entries()) {
+    if (meta.role === 'buyer' && meta.buyerId === buyerId) {
+      sendJson(ws, {
+        type: 'BUYER_STATUS',
+        serverNow,
+        buyerStatus: status,
+      });
+    }
+  }
+}
+
 function broadcastSnapshot(reason = 'SYNC') {
   const serverNow = Date.now();
   for (const [ws, meta] of clients.entries()) {
@@ -49,6 +64,7 @@ function broadcastSnapshot(reason = 'SYNC') {
       simulationEnabled: store.simulationEnabled,
       simulationTargetBountyId: store.simulationTargetBountyId,
       bounties: store.getAllBounties(meta.role, meta.vendorId),
+      buyerStatus: meta.buyerId ? store.getBuyerStatus(meta.buyerId) : null,
       connectedClients: clients.size,
     });
   }
@@ -78,10 +94,38 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+app.get('/api/buyer/status', (req, res) => {
+  const buyerId = String(req.query.buyerId || 'default-buyer');
+  res.json({
+    serverNow: Date.now(),
+    buyerStatus: store.getBuyerStatus(buyerId),
+  });
+});
+
+app.post('/api/buyer/verify-otp', (req, res) => {
+  const { buyerId, phone, otp } = req.body || {};
+  const result = store.verifyBuyerOtp(buyerId, phone, otp);
+  if (result.error) {
+    res.status(result.status || 400).json({ error: result.error });
+    return;
+  }
+  broadcastBuyerStatus(result.buyer.id);
+  res.json({
+    serverNow: Date.now(),
+    buyerStatus: result.buyer,
+  });
+});
+
 app.post('/api/parse', (req, res) => {
   const prompt = req.body?.prompt || '';
   const parsed = parseBountyPrompt(prompt);
-  res.json({ parsed });
+  const sanity = validateBountySanity(parsed);
+  res.json({ parsed, sanity });
+});
+
+app.post('/api/sanity-check', (req, res) => {
+  const sanity = validateBountySanity(req.body || {});
+  res.json({ sanity });
 });
 
 app.get('/api/bounties', (req, res) => {
@@ -110,10 +154,13 @@ app.get('/api/bounties/:id', (req, res) => {
 app.post('/api/bounties', (req, res) => {
   const result = store.createBounty(req.body || {});
   if (result.error) {
-    res.status(400).json({ error: result.error });
+    res.status(result.status || 400).json({
+      error: result.error,
+      code: result.code,
+      sanity: result.sanity,
+    });
     return;
   }
-  // Automatically aim live simulation at newly launched bounty if sim is already ON
   if (store.simulationEnabled) {
     store.simulationTargetBountyId = result.bounty.id;
   }
@@ -164,18 +211,68 @@ app.post('/api/bounties/:id/offers/:offerId/dismiss', (req, res) => {
 });
 
 app.post('/api/bounties/:id/offers/:offerId/accept', (req, res) => {
-  const result = store.acceptOffer(req.params.id, req.params.offerId);
+  const result = store.acceptOffer(req.params.id, req.params.offerId, req.body || {});
   if (result.error) {
-    res.status(result.status || 400).json({ error: result.error });
+    res.status(result.status || 400).json({
+      error: result.error,
+      code: result.code,
+    });
     return;
   }
   broadcastBountyEvent('BOUNTY_LOCKED', result.bounty, {
     acceptedOfferId: req.params.offerId,
   });
+  broadcastBuyerStatus(result.bounty.buyerId);
   res.json({
     serverNow: Date.now(),
     bounty: store.serializeBounty(result.bounty, 'buyer'),
-    dealPass: result.dealPass,
+    dealPass: store.serializeDealPass(result.dealPass),
+  });
+});
+
+app.post('/api/bounties/:id/chat', (req, res) => {
+  const { sender, text } = req.body || {};
+  const result = store.postChatMessage(req.params.id, { sender, text });
+  if (result.error) {
+    res.status(result.status || 400).json({
+      error: result.error,
+      code: result.code,
+    });
+    return;
+  }
+  broadcastBountyEvent('CHAT_MESSAGE', result.bounty, {
+    message: result.message,
+    confirmedNow: result.confirmedNow,
+  });
+  if (result.confirmedNow) {
+    broadcastBuyerStatus(result.bounty.buyerId);
+  }
+  const role = sender === 'vendor' ? 'vendor' : 'buyer';
+  const vendorId = String(req.body?.vendorId || '');
+  res.status(201).json({
+    serverNow: Date.now(),
+    bounty: store.serializeBounty(result.bounty, role, vendorId),
+    message: result.message,
+    confirmedNow: result.confirmedNow,
+  });
+});
+
+app.post('/api/bounties/:id/no-show', (req, res) => {
+  const vendorId = String(req.body?.vendorId || '');
+  const result = store.reportNoShow(req.params.id, vendorId);
+  if (result.error) {
+    res.status(result.status || 400).json({ error: result.error });
+    return;
+  }
+  broadcastBountyEvent('NO_SHOW_REPORTED', result.bounty, {
+    buyerBlocked: result.buyerStatus.blocked,
+    strikes: result.buyerStatus.noShowStrikes,
+  });
+  broadcastBuyerStatus(result.buyerId);
+  res.json({
+    serverNow: Date.now(),
+    bounty: store.serializeBounty(result.bounty, 'vendor', vendorId),
+    buyerStatus: result.buyerStatus,
   });
 });
 
@@ -191,7 +288,6 @@ app.post('/api/simulation', (req, res) => {
   const targetBountyId = req.body?.targetBountyId ? String(req.body.targetBountyId) : null;
   store.simulationEnabled = enabled;
   store.simulationTargetBountyId = targetBountyId;
-  // Fire an immediate quick simulated offer ~1.2s after turning ON so it feels alive
   if (enabled) {
     store.lastSimTickAt = Date.now() - 2800;
   }
@@ -231,8 +327,9 @@ wss.on('connection', (ws, req) => {
   const url = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
   const role = url.searchParams.get('role') === 'vendor' ? 'vendor' : 'buyer';
   const vendorId = String(url.searchParams.get('vendorId') || '');
+  const buyerId = String(url.searchParams.get('buyerId') || 'default-buyer');
 
-  clients.set(ws, { role, vendorId });
+  clients.set(ws, { role, vendorId, buyerId });
   broadcastMeta();
 
   sendJson(ws, {
@@ -242,6 +339,7 @@ wss.on('connection', (ws, req) => {
     simulationEnabled: store.simulationEnabled,
     simulationTargetBountyId: store.simulationTargetBountyId,
     bounties: store.getAllBounties(role, vendorId),
+    buyerStatus: store.getBuyerStatus(buyerId),
     connectedClients: clients.size,
   });
 
@@ -251,7 +349,8 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'SET_ROLE') {
         const nextRole = msg.role === 'vendor' ? 'vendor' : 'buyer';
         const nextVendorId = String(msg.vendorId || '');
-        clients.set(ws, { role: nextRole, vendorId: nextVendorId });
+        const nextBuyerId = String(msg.buyerId || 'default-buyer');
+        clients.set(ws, { role: nextRole, vendorId: nextVendorId, buyerId: nextBuyerId });
         sendJson(ws, {
           type: 'SNAPSHOT',
           reason: 'ROLE_SWITCH',
@@ -259,6 +358,7 @@ wss.on('connection', (ws, req) => {
           simulationEnabled: store.simulationEnabled,
           simulationTargetBountyId: store.simulationTargetBountyId,
           bounties: store.getAllBounties(nextRole, nextVendorId),
+          buyerStatus: store.getBuyerStatus(nextBuyerId),
           connectedClients: clients.size,
         });
       } else if (msg.type === 'PING') {
@@ -275,7 +375,7 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-// Server-authoritative 1-second tick for countdown expiry & live vendor simulation
+// Server-authoritative 1-second tick for countdown expiry, handshake auto-cancel, & live vendor simulation
 const SIM_INTERVAL_MS = 4000;
 setInterval(() => {
   const now = Date.now();
@@ -284,6 +384,14 @@ setInterval(() => {
     const bounty = store.bounties.get(id);
     if (bounty) {
       broadcastBountyEvent('BOUNTY_EXPIRED', bounty);
+    }
+  }
+
+  const cancelledIds = store.expireStaleHandshakes(now);
+  for (const id of cancelledIds) {
+    const bounty = store.bounties.get(id);
+    if (bounty) {
+      broadcastBountyEvent('DEAL_CANCELLED', bounty);
     }
   }
 
