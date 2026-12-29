@@ -1,0 +1,43 @@
+# FLIPBID — 15-Minute Reverse Marketplace
+
+FLIPBID flips local and custom buying upside down: instead of buyers hunting through listings or leaking their phone number to 20 vendors, buyers post **one structured Bounty Ticket** with hard constraints (max budget, location, deadline, must-haves). Verified businesses compete live for **15 minutes** with strictly structured offer cards, while the buyer watches offers roll in over WebSockets and locks one winner into a crisp **Deal Pass**.
+
+## Features
+
+- **One-Sentence Bounty Parser** (`POST /api/parse`): Extracts max budget (`₹`, `k`, `L`), location, deadline, category, and must-have tags from natural language into an editable ticket draft before launching.
+- **Server-Synced 15:00 Countdown**: Drift-free countdown synchronized via server clock offset; transitions to Coral (`#F43F5E`) under 2:00 and cleanly expires at `00:00`.
+- **Anti-Spam Vendor Arena**:
+  - Buyer contact info is never stored or exposed to vendors.
+  - WebSocket broadcasts are strictly **role-scoped** on the server — Vendor clients never receive competitor vendor names, pitches, perks, or individual offer objects, only anonymized market pressure (`offerCount`, `lowestOfferPrice`, `savingsVsBudget`).
+  - Strictly structured Offer Sheet: price hard-capped at `maxBudget`, up to **3 Value Perks**, and a **1-line pitch capped at 80 characters**.
+- **Real-Time Multi-Tab Sync**: Built-in `ws` WebSocket server broadcasts live bounties, offers, dismissals, locks, and expirations across open Buyer and Vendor tabs instantaneously.
+- **Instant Deal Pass Receipt**: Locking an offer freezes the bounty, rejects remaining bids, stops the countdown, and generates a ticket-style Deal Pass with a unique `FB-XXXX` booking code, visual barcode, locked price, savings, perks, and unlocked vendor contact details.
+- **Simulate Live Vendors Toggle**: Toggle live simulated competitor bids on any active bounty to test the auction solo.
+- **Pre-Seeded In-Memory Store**: Ships with 4 realistic bounties (Cake & Dessert Table, Weekend Boutique Homestay, 1-Week Freelance MVP Sprint, and an urgent Sunset Couple Shoot) with zero external database setup required.
+
+## Run Locally
+
+```bash
+npm install
+npm run dev
+```
+
+- Frontend dev server (Vite with `/api` and `/ws` proxy): `http://localhost:5173`
+- Backend API + WebSocket server: `http://localhost:3001`
+
+### Production Build & Start
+
+```bash
+npm run build
+npm start
+```
+
+Serves both the built frontend and real-time backend on `http://localhost:3001` (or `PORT`).
+
+## Testing Multi-Tab Sync
+
+1. Open `http://localhost:3001` in Tab 1 (**Buyer** mode).
+2. Open `http://localhost:3001?mode=vendor` in Tab 2 (**Vendor** mode).
+3. Submit a structured bid from Tab 2 and watch it slide into Tab 1 in real time.
+4. Click **Accept & Lock** in Tab 1 to issue the Deal Pass and freeze both tabs simultaneously.
+5. Click **Reset Demo** in the footer anytime to restore the initial seeded tickets.
