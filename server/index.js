@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { parseBountyPrompt } from './parser.js';
 import { validateBountySanity } from './sanity.js';
 import { FlipbidStore } from './store.js';
 
@@ -114,13 +113,6 @@ app.post('/api/buyer/verify-otp', (req, res) => {
     serverNow: Date.now(),
     buyerStatus: result.buyer,
   });
-});
-
-app.post('/api/parse', (req, res) => {
-  const prompt = req.body?.prompt || '';
-  const parsed = parseBountyPrompt(prompt);
-  const sanity = validateBountySanity(parsed);
-  res.json({ parsed, sanity });
 });
 
 app.post('/api/sanity-check', (req, res) => {

@@ -141,16 +141,6 @@ export interface BountyTicket {
   dealPass: DealPass | null;
 }
 
-export interface ParsedDraft {
-  prompt: string;
-  title: string;
-  category: string;
-  maxBudget: number;
-  location: string;
-  deadline: string;
-  mustHaves: string[];
-}
-
 export interface ServerMessage {
   type:
     | 'SNAPSHOT'

@@ -3,18 +3,43 @@ import type { BuyerOffer, SortMode } from './types';
 export const BOUNTY_TOTAL_MS = 15 * 60 * 1000;
 export const URGENT_THRESHOLD_MS = 2 * 60 * 1000;
 
-export const QUICK_PROMPTS = [
+export const BOUNTY_CATEGORIES = [
+  'Bakery & Catering',
+  'Weekend Stay',
+  'Freelance / Tech',
+  'Events',
+  'Custom',
+] as const;
+
+export const DEADLINE_OPTIONS = ['Today', 'Tomorrow', 'This Weekend'] as const;
+
+export const QUICK_FILL_PRESETS = [
   {
     label: 'Cake & Desserts',
-    text: 'Need an eggless birthday cake + dessert table for 15 people in Borivali under ₹3,500 by Saturday evening',
+    category: 'Bakery & Catering',
+    title: 'Eggless birthday cake for 15 people',
+    maxBudget: 3500,
+    location: 'Borivali West, Mumbai',
+    deadline: 'This Weekend',
+    mustHaves: ['Eggless', 'Free Delivery'],
   },
   {
     label: 'Weekend Villa',
-    text: 'Boutique weekend homestay for 4 with private pool & breakfast in Alibaug under ₹14,000 for Fri–Sun',
+    category: 'Weekend Stay',
+    title: 'Boutique weekend homestay for 4 guests',
+    maxBudget: 14000,
+    location: 'Alibaug, Maharashtra',
+    deadline: 'This Weekend',
+    mustHaves: ['Private Pool', 'Breakfast'],
   },
   {
     label: '1-Week MVP',
-    text: '1-week freelance React MVP sprint with auth and responsive UI remote under ₹45,000 within 7 days',
+    category: 'Freelance / Tech',
+    title: 'React MVP sprint with auth & responsive UI',
+    maxBudget: 45000,
+    location: 'Remote, Bengaluru',
+    deadline: 'This Weekend',
+    mustHaves: ['React', 'Auth Flow', 'Deployed Live'],
   },
 ];
 
@@ -27,6 +52,14 @@ export const PERK_SUGGESTIONS: Record<string, string[]> = {
     'Extra Cupcakes',
     'Photo Approval',
   ],
+  'Weekend Stay': [
+    'Late Checkout',
+    'Home Breakfast',
+    'Private Pool',
+    'BBQ Grill Free',
+    'Jetty Pickup',
+    'Early Check-In',
+  ],
   'Boutique Stay': [
     'Late Checkout',
     'Home Breakfast',
@@ -34,6 +67,14 @@ export const PERK_SUGGESTIONS: Record<string, string[]> = {
     'BBQ Grill Free',
     'Jetty Pickup',
     'Early Check-In',
+  ],
+  'Freelance / Tech': [
+    'Daily Looms',
+    '14-Day Bug Fix',
+    'Deploy Setup',
+    'Source Handover',
+    'Figma + React',
+    '48h Prototype',
   ],
   'Tech & Design': [
     'Daily Looms',
@@ -51,6 +92,14 @@ export const PERK_SUGGESTIONS: Record<string, string[]> = {
     '2 Outfits OK',
     '60 Color Photos',
   ],
+  Events: [
+    'Full Teardown',
+    'Warm LED Rig',
+    'Custom Sign',
+    'Fresh Florals',
+    'On-Time Setup',
+    'Photo Corner',
+  ],
   'Events & Decor': [
     'Full Teardown',
     'Warm LED Rig',
@@ -67,6 +116,14 @@ export const PERK_SUGGESTIONS: Record<string, string[]> = {
     'Zero Advance',
     'Free Inspection',
   ],
+  Custom: [
+    'Zero Advance',
+    'Fast Turnaround',
+    'Quality Check',
+    'Free Revisions',
+    'Same-Day Start',
+    'Direct Support',
+  ],
   'Custom Service': [
     'Zero Advance',
     'Fast Turnaround',
@@ -79,11 +136,15 @@ export const PERK_SUGGESTIONS: Record<string, string[]> = {
 
 export const PITCH_PLACEHOLDERS: Record<string, string> = {
   'Bakery & Catering': 'Fresh eggless Belgian cake + 12 shooters delivered chilled by 5 PM.',
+  'Weekend Stay': 'Sunlit 2BHK courtyard 6 mins from beach — 2 PM late checkout incl.',
   'Boutique Stay': 'Sunlit 2BHK courtyard 6 mins from beach — 2 PM late checkout incl.',
+  'Freelance / Tech': 'Senior duo ready Monday — ship deployed MVP + clean repo in 6 days.',
   'Tech & Design': 'Senior duo ready Monday — ship deployed MVP + clean repo in 6 days.',
   Photography: 'Golden-hour session — 60 graded shots + 1 vertical reel in 48h.',
+  Events: 'Editorial floral + balloon rig installed 2h prior, full teardown incl.',
   'Events & Decor': 'Editorial floral + balloon rig installed 2h prior, full teardown incl.',
   'Home & Repairs': 'Verified 3-person crew with HEPA gear — zero residue in 4 hours.',
+  Custom: 'Slot open this week — all-inclusive quote with zero hidden extras.',
   'Custom Service': 'Slot open this week — all-inclusive quote with zero hidden extras.',
 };
 

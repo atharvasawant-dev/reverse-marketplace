@@ -772,8 +772,15 @@ export class FlipbidStore {
     if (!target) return null;
     if (target.offers.length >= 10) return null;
 
+    const categoryAlias = {
+      'Weekend Stay': 'Boutique Stay',
+      'Freelance / Tech': 'Tech & Design',
+      Events: 'Events & Decor',
+      Custom: 'Custom Service',
+    };
+    const resolvedCategory = categoryAlias[target.category] || target.category;
     const pool =
-      VENDOR_DIRECTORY[target.category] ||
+      VENDOR_DIRECTORY[resolvedCategory] ||
       VENDOR_DIRECTORY['Custom Service'] ||
       VENDOR_DIRECTORY['Bakery & Catering'];
 

@@ -1,7 +1,11 @@
 const PRANK_PATTERNS = [
   { regex: /\b(joke|prank|jk|lol|lmao|rofl|fake|troll|dummy|blah|asdf|qwerty|zxcv)\b/i, reason: 'This looks like a test or joke request rather than a real booking.' },
   { regex: /\b(unicorn|alien|spaceship|time machine|dragon|superpower|moon ticket|teleport)\b/i, reason: 'Fictional or impossible items cannot be posted to local vendors.' },
-  { regex: /\b(free|nothing|₹0|rs\.?\s*0|\b0\s*(?:rupees|rs|inr))\b/i, reason: 'Bounties require a realistic paid budget—free requests are blocked to protect vendors.' },
+  {
+    regex: /(?<!-)\bfree\b(?!\s+(?:delivery|shipping|setup|teardown|tasting|breakfast|parking|pickup|drop|candles?|topper|revisions?|support|wifi|wi-fi|consultation|inspection|cancellation|quote|trial)\b)/i,
+    reason: 'Bounties require a realistic paid budget—free requests are blocked to protect vendors.',
+  },
+  { regex: /\b(nothing|₹0|rs\.?\s*0|\b0\s*(?:rupees|rs|inr))\b/i, reason: 'Bounties require a realistic paid budget—zero-budget requests are blocked to protect vendors.' },
 ];
 
 const HIGH_VALUE_KEYWORDS = [
@@ -14,11 +18,15 @@ const HIGH_VALUE_KEYWORDS = [
 
 const CATEGORY_MIN_BUDGET = {
   'Bakery & Catering': 350,
+  'Weekend Stay': 1500,
   'Boutique Stay': 1500,
+  'Freelance / Tech': 1500,
   'Tech & Design': 1500,
-  Photography: 1200,
+  Events: 1000,
   'Events & Decor': 1000,
+  Photography: 1200,
   'Home & Repairs': 300,
+  Custom: 250,
   'Custom Service': 250,
 };
 
@@ -146,7 +154,7 @@ export function validateBountySanity({ prompt = '', title = '', category = 'Cust
           suggestedMinBudget: recommended,
         };
       }
-    } else if (category === 'Boutique Stay' && perPerson < 500) {
+    } else if ((category === 'Boutique Stay' || category === 'Weekend Stay') && perPerson < 500) {
       const recommended = Math.ceil((headcount * 750) / 500) * 500;
       return {
         ok: false,
@@ -155,7 +163,7 @@ export function validateBountySanity({ prompt = '', title = '', category = 'Cust
         suggestion: `Adjust budget to at least ${formatINRPlain(recommended)} so verified hosts can respond.`,
         suggestedMinBudget: recommended,
       };
-    } else if (category === 'Events & Decor' && headcount >= 30 && perPerson < 60) {
+    } else if ((category === 'Events & Decor' || category === 'Events') && headcount >= 30 && perPerson < 60) {
       const recommended = Math.ceil((headcount * 80) / 500) * 500;
       return {
         ok: false,

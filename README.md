@@ -4,7 +4,8 @@ FLIPBID flips local and custom buying upside down: instead of buyers hunting thr
 
 ## Features
 
-- **One-Sentence Bounty Parser** (`POST /api/parse`): Extracts max budget (`₹`, `k`, `L`), location, deadline, category, and must-have tags from natural language into an editable ticket draft before launching.
+- **Structured Bounty Form**: Fast, tactile form with quick-select category pills, 1-line requirement input, tabular max budget cap, deadline chips, optional must-have tags (up to 4), 1-tap quick-fill presets, and manual or privacy-safe GPS location auto-detect (OpenStreetMap Nominatim — neighborhood & city only, no API key).
+- **Rule-Based Sanity Check** (`POST /api/sanity-check`): Blocks gibberish titles, prank/free keywords, and unrealistic budgets with an inline Coral warning and 1-tap suggested budget fix.
 - **Server-Synced 15:00 Countdown**: Drift-free countdown synchronized via server clock offset; transitions to Coral (`#F43F5E`) under 2:00 and cleanly expires at `00:00`.
 - **Anti-Spam Vendor Arena**:
   - Buyer contact info is never stored or exposed to vendors.
