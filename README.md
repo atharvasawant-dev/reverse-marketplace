@@ -42,3 +42,20 @@ Serves both the built frontend and real-time backend on `http://localhost:3001` 
 3. Submit a structured bid from Tab 2 and watch it slide into Tab 1 in real time.
 4. Click **Accept & Lock** in Tab 1 to issue the Deal Pass and freeze both tabs simultaneously.
 5. Click **Reset Demo** in the footer anytime to restore the initial seeded tickets.
+
+## Persistence (Supabase PostgreSQL) & Railway Deploy
+
+FLIPBID automatically persists buyers, OTP verification, trust stats, no-show strikes, bounties, offers, Deal Passes, and handshake chat messages to PostgreSQL whenever `DATABASE_URL` is set (and runs in memory when omitted for quick local testing).
+
+- Schema: [`supabase/schema.sql`](supabase/schema.sql) — auto-applied on server startup (`server/db.js`).
+- Railway config: [`railway.json`](railway.json) — configured with:
+  - Build command: `npm run build`
+  - Start command: `npm start`
+  - Healthcheck: `/api/health` (returns `"persistence": "postgres"` when connected)
+- WebSockets: Client uses `wss://` automatically on HTTPS (`window.location.protocol === 'https:'`), and the server runs a 25s ping/pong heartbeat over `/ws` with `trust proxy` enabled and `0.0.0.0` binding.
+
+### Steps
+1. Create a project on [Supabase](https://supabase.com), open **Connect → Session pooler** (recommended for IPv4 compatibility on Railway), and copy the PostgreSQL URI.
+2. On [Railway](https://railway.app), deploy this GitHub repo (`atharvasawant-dev/reverse-marketplace`).
+3. Add environment variable `DATABASE_URL` with your Supabase connection string.
+4. Railway will build (`npm run build`), start (`npm start`), auto-create the tables, and seed the 4 initial bounties on first boot.

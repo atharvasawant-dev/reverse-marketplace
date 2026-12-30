@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -6,6 +7,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateBountySanity } from './sanity.js';
 import { FlipbidStore } from './store.js';
+import { closeDatabase } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +17,7 @@ const PORT = Number(process.env.PORT || 3001);
 const store = new FlipbidStore();
 const app = express();
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '100kb' }));
 
 // Track WebSocket client metadata so every broadcast is strictly role-scoped
@@ -86,6 +89,7 @@ function broadcastMeta() {
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
+    persistence: store.persistenceMode,
     serverNow: Date.now(),
     bounties: store.bounties.size,
     connectedClients: clients.size,
@@ -290,14 +294,20 @@ app.post('/api/simulation', (req, res) => {
   });
 });
 
-app.post('/api/reset', (_req, res) => {
-  store.reset();
-  broadcastSnapshot('RESET');
-  res.json({
-    ok: true,
-    serverNow: Date.now(),
-    bounties: store.getAllBounties('buyer'),
-  });
+app.post('/api/reset', async (_req, res) => {
+  try {
+    await store.reset();
+    broadcastSnapshot('RESET');
+    res.json({
+      ok: true,
+      persistence: store.persistenceMode,
+      serverNow: Date.now(),
+      bounties: store.getAllBounties('buyer'),
+    });
+  } catch (err) {
+    console.error('[FLIPBID DB] Reset failed:', err?.message || err);
+    res.status(500).json({ error: 'Failed to reset database state.' });
+  }
 });
 
 // Serve production frontend bundle if built
@@ -316,6 +326,11 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
   const url = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
   const role = url.searchParams.get('role') === 'vendor' ? 'vendor' : 'buyer';
   const vendorId = String(url.searchParams.get('vendorId') || '');
@@ -365,11 +380,28 @@ wss.on('connection', (ws, req) => {
     clients.delete(ws);
     broadcastMeta();
   });
+
+  ws.on('error', () => {
+    clients.delete(ws);
+  });
 });
+
+// Keep wss:// connections alive through Railway's reverse proxy idle timeout
+const heartbeatTimer = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      clients.delete(ws);
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
 
 // Server-authoritative 1-second tick for countdown expiry, handshake auto-cancel, & live vendor simulation
 const SIM_INTERVAL_MS = 4000;
-setInterval(() => {
+const tickTimer = setInterval(() => {
   const now = Date.now();
   const expiredIds = store.expireStaleBounties(now);
   for (const id of expiredIds) {
@@ -399,6 +431,36 @@ setInterval(() => {
   }
 }, 1000);
 
-server.listen(PORT, () => {
-  console.log(`FLIPBID server running on http://localhost:${PORT} (ws://localhost:${PORT}/ws)`);
-});
+async function shutdown(signal) {
+  console.log(`[FLIPBID] Received ${signal} — shutting down gracefully.`);
+  clearInterval(heartbeatTimer);
+  clearInterval(tickTimer);
+  wss.close();
+  server.close(async () => {
+    await closeDatabase().catch(() => {});
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+
+async function start() {
+  try {
+    await store.init();
+  } catch (err) {
+    console.error('[FLIPBID DB] Startup connection failed:', err?.message || err);
+    if (process.env.DATABASE_URL) {
+      process.exit(1);
+    }
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `FLIPBID server running on http://0.0.0.0:${PORT} (ws/wss /ws) • persistence=${store.persistenceMode}`
+    );
+  });
+}
+
+void start();

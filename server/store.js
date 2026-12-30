@@ -6,6 +6,17 @@ import {
   createSeedBuyers,
 } from './seed.js';
 import { validateBountySanity } from './sanity.js';
+import {
+  clearAllTables,
+  initDatabaseSchema,
+  insertHandshakeMessage,
+  isDatabaseConfigured,
+  loadAllStateFromDb,
+  upsertBounty,
+  upsertBuyer,
+  upsertDealPass,
+  upsertOffer,
+} from './db.js';
 
 export const TOKEN_AMOUNT_INR = 49;
 export const HANDSHAKE_DURATION_MS = 10 * 60 * 1000; // 10:00 handshake window
@@ -129,7 +140,70 @@ export class FlipbidStore {
     this.simulationEnabled = false;
     this.simulationTargetBountyId = null;
     this.lastSimTickAt = 0;
+    this.persistenceMode = 'memory';
     this.seed();
+  }
+
+  persist(label, task) {
+    if (this.persistenceMode !== 'postgres') return;
+    Promise.resolve()
+      .then(task)
+      .catch((err) => {
+        console.error(`[FLIPBID DB] Failed to persist ${label}:`, err?.message || err);
+      });
+  }
+
+  async init() {
+    if (!isDatabaseConfigured()) {
+      this.persistenceMode = 'memory';
+      console.log('[FLIPBID DB] DATABASE_URL not set — running in in-memory mode.');
+      return 'memory';
+    }
+
+    await initDatabaseSchema();
+    const loaded = await loadAllStateFromDb();
+    this.persistenceMode = 'postgres';
+
+    if (loaded && loaded.bounties.length > 0) {
+      this.buyers.clear();
+      this.bounties.clear();
+      for (const buyer of loaded.buyers) {
+        this.buyers.set(buyer.id, buyer);
+      }
+      for (const bounty of loaded.bounties) {
+        this.bounties.set(bounty.id, bounty);
+      }
+      console.log(
+        `[FLIPBID DB] Hydrated ${this.bounties.size} bounties and ${this.buyers.size} buyers from PostgreSQL.`
+      );
+    } else {
+      this.seed();
+      await this.persistSeedToDb();
+      console.log(
+        `[FLIPBID DB] Database empty — seeded ${this.bounties.size} initial bounties into PostgreSQL.`
+      );
+    }
+
+    return 'postgres';
+  }
+
+  async persistSeedToDb() {
+    if (this.persistenceMode !== 'postgres') return;
+    for (const buyer of this.buyers.values()) {
+      await upsertBuyer(buyer);
+    }
+    for (const bounty of this.bounties.values()) {
+      await upsertBounty(bounty);
+      for (const offer of bounty.offers) {
+        await upsertOffer(offer);
+      }
+      if (bounty.dealPass) {
+        await upsertDealPass(bounty.dealPass);
+        for (const msg of bounty.dealPass.messages) {
+          await insertHandshakeMessage(bounty.id, msg);
+        }
+      }
+    }
   }
 
   seed() {
@@ -145,10 +219,14 @@ export class FlipbidStore {
     this.lastSimTickAt = 0;
   }
 
-  reset() {
+  async reset() {
     this.simulationEnabled = false;
     this.simulationTargetBountyId = null;
     this.seed();
+    if (this.persistenceMode === 'postgres') {
+      await clearAllTables();
+      await this.persistSeedToDb();
+    }
   }
 
   getOrCreateBuyer(buyerId) {
@@ -165,6 +243,8 @@ export class FlipbidStore {
         phoneMasked: null,
       };
       this.buyers.set(cleanId, buyer);
+      const snapshot = { ...buyer };
+      this.persist('createBuyer', () => upsertBuyer(snapshot));
     }
     return buyer;
   }
@@ -199,6 +279,8 @@ export class FlipbidStore {
     }
     buyer.otpVerified = true;
     buyer.phoneMasked = maskPhone(digits);
+    const snapshot = { ...buyer };
+    this.persist('verifyBuyerOtp', () => upsertBuyer(snapshot));
     return { buyer: this.getBuyerStatus(buyer.id) };
   }
 
@@ -392,6 +474,8 @@ export class FlipbidStore {
     };
 
     this.bounties.set(id, bounty);
+    const snapshot = { ...bounty, mustHaves: [...bounty.mustHaves] };
+    this.persist('createBounty', () => upsertBounty(snapshot));
     return { bounty };
   }
 
@@ -476,6 +560,8 @@ export class FlipbidStore {
     };
 
     bounty.offers.push(offer);
+    const offerSnapshot = { ...offer, perks: [...offer.perks] };
+    this.persist('submitOffer', () => upsertOffer(offerSnapshot));
     return { bounty, offer };
   }
 
@@ -490,6 +576,8 @@ export class FlipbidStore {
     if (offer.status === 'DISMISSED') return { bounty, offer };
 
     offer.status = 'DISMISSED';
+    const offerSnapshot = { ...offer, perks: [...offer.perks] };
+    this.persist('dismissOffer', () => upsertOffer(offerSnapshot));
     return { bounty, offer };
   }
 
@@ -588,6 +676,25 @@ export class FlipbidStore {
       ],
     };
 
+    const bountySnap = { ...bounty, mustHaves: [...bounty.mustHaves] };
+    const offersSnap = bounty.offers.map((o) => ({ ...o, perks: [...o.perks] }));
+    const buyerSnap = buyer ? { ...buyer } : null;
+    const dpSnap = {
+      ...bounty.dealPass,
+      perks: [...bounty.dealPass.perks],
+      token: { ...bounty.dealPass.token },
+    };
+    const msgSnap = { ...bounty.dealPass.messages[0] };
+    this.persist('acceptOffer', async () => {
+      if (buyerSnap) await upsertBuyer(buyerSnap);
+      await upsertBounty(bountySnap);
+      for (const o of offersSnap) {
+        await upsertOffer(o);
+      }
+      await upsertDealPass(dpSnap);
+      await insertHandshakeMessage(bountySnap.id, msgSnap);
+    });
+
     return { bounty, dealPass: bounty.dealPass };
   }
 
@@ -637,6 +744,8 @@ export class FlipbidStore {
     dp.messages.push(message);
 
     let confirmedNow = false;
+    let sysMsg = null;
+    let buyerSnap = null;
     if (role === 'buyer' && !dp.handshakeConfirmed) {
       dp.handshakeConfirmed = true;
       dp.handshakeStatus = 'CONFIRMED';
@@ -644,14 +753,28 @@ export class FlipbidStore {
       const buyer = this.buyers.get(bounty.buyerId);
       if (buyer) {
         buyer.completedDeals += 1;
+        buyerSnap = { ...buyer };
       }
-      dp.messages.push({
+      sysMsg = {
         id: makeId('MSG'),
         sender: 'system',
         text: 'Handshake confirmed! Auto-cancel stopped and partner details are ready.',
         createdAt: now + 1,
-      });
+      };
+      dp.messages.push(sysMsg);
     }
+
+    const msgSnap = { ...message };
+    const sysMsgSnap = sysMsg ? { ...sysMsg } : null;
+    const dpSnap = confirmedNow
+      ? { ...dp, perks: [...dp.perks], token: { ...dp.token } }
+      : null;
+    this.persist('postChatMessage', async () => {
+      await insertHandshakeMessage(bounty.id, msgSnap);
+      if (buyerSnap) await upsertBuyer(buyerSnap);
+      if (dpSnap) await upsertDealPass(dpSnap);
+      if (sysMsgSnap) await insertHandshakeMessage(bounty.id, sysMsgSnap);
+    });
 
     return { bounty, message, confirmedNow };
   }
@@ -688,13 +811,23 @@ export class FlipbidStore {
       buyer.blocked = true;
     }
 
-    dp.messages.push({
+    const sysMsg = {
       id: makeId('MSG'),
       sender: 'system',
       text: buyer.blocked
         ? `No-show reported. ₹${TOKEN_AMOUNT_INR} token forfeited to vendor. Buyer reached ${buyer.noShowStrikes} strikes and is now blocked from posting.`
         : `No-show reported. ₹${TOKEN_AMOUNT_INR} token forfeited to vendor. Strike ${buyer.noShowStrikes}/${MAX_NO_SHOW_STRIKES} logged on buyer.`,
       createdAt: now,
+    };
+    dp.messages.push(sysMsg);
+
+    const buyerSnap = { ...buyer };
+    const dpSnap = { ...dp, perks: [...dp.perks], token: { ...dp.token } };
+    const msgSnap = { ...sysMsg };
+    this.persist('reportNoShow', async () => {
+      await upsertBuyer(buyerSnap);
+      await upsertDealPass(dpSnap);
+      await insertHandshakeMessage(bounty.id, msgSnap);
     });
 
     return {
@@ -710,6 +843,8 @@ export class FlipbidStore {
       if (bounty.status === 'ACTIVE' && now >= bounty.expiresAt) {
         bounty.status = 'EXPIRED';
         expiredIds.push(bounty.id);
+        const snap = { ...bounty, mustHaves: [...bounty.mustHaves] };
+        this.persist('expireBounty', () => upsertBounty(snap));
       }
     }
     return expiredIds;
@@ -730,14 +865,24 @@ export class FlipbidStore {
         dp.cancelledAt = now;
         dp.token.status = 'REFUNDED';
         const winOffer = bounty.offers.find((o) => o.id === dp.offerId);
+        let offerSnap = null;
         if (winOffer) {
           winOffer.status = 'RELEASED';
+          offerSnap = { ...winOffer, perks: [...winOffer.perks] };
         }
-        dp.messages.push({
+        const sysMsg = {
           id: makeId('MSG'),
           sender: 'system',
           text: 'Auto-cancelled: buyer did not confirm within 10:00. Vendor slot released & ₹49 token refunded.',
           createdAt: now,
+        };
+        dp.messages.push(sysMsg);
+        const dpSnap = { ...dp, perks: [...dp.perks], token: { ...dp.token } };
+        const msgSnap = { ...sysMsg };
+        this.persist('expireHandshake', async () => {
+          await upsertDealPass(dpSnap);
+          if (offerSnap) await upsertOffer(offerSnap);
+          await insertHandshakeMessage(bounty.id, msgSnap);
         });
         cancelledIds.push(bounty.id);
       }
